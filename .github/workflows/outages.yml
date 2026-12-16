@@ -1,0 +1,59 @@
+name: Refresh outage feed
+
+on:
+  schedule:
+    - cron: "*/5 * * * *" # GitHub's minimum; runs can start several minutes late
+  workflow_dispatch: # "Run workflow" button: always publishes
+  push:
+    branches: [main] # publish changes to banner.js / index.html right away
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: outage-feed
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.fetch.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Pull active outages from ServiceNow
+        id: fetch
+        run: node scripts/fetch-outages.mjs
+        env:
+          SN_INSTANCE: ${{ vars.SN_INSTANCE }}
+          SN_CLIENT_ID: ${{ secrets.SN_CLIENT_ID }}
+          SN_CLIENT_SECRET: ${{ secrets.SN_CLIENT_SECRET }}
+          SN_USERNAME: ${{ secrets.SN_USERNAME }}
+          SN_PASSWORD: ${{ secrets.SN_PASSWORD }}
+          SN_QUERY: ${{ vars.SN_QUERY }}
+          # Only scheduled runs skip unchanged publishes.
+          LIVE_URL: ${{ github.event_name == 'schedule' && (vars.FEED_URL || format('https://{0}.github.io/{1}/outages.json', github.repository_owner, github.event.repository.name)) || '' }}
+
+      - name: Upload site
+        if: steps.fetch.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
